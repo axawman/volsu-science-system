@@ -1,8 +1,20 @@
-from django.db.models import Prefetch, Q
-from django.http import FileResponse
-from django.shortcuts import get_object_or_404, render
+import io
+import os
+import zipfile
 
+from django.contrib.auth.decorators import login_required
+from django.db.models import Prefetch, Q
+from django.http import FileResponse, HttpResponse
+from django.shortcuts import get_object_or_404, render
+from django.utils.http import content_disposition_header
+
+from .forms import MAX_FILE_SIZE, MAX_FILES, GostCheckForm
+from .gostcheck import check_docx, fix_docx
+from .gostcheck.report import DISCLAIMER, NOT_CHECKED, report_to_text
 from .models import GuideFile, GuideSection
+
+# Образец оформления: методические рекомендации НИУ ВШЭ с шаблонами всех частей отчёта по ГОСТ 7.32-2017
+SAMPLE_URL = "https://stratpro.hse.ru/mirror/pubs/share/901190930.docx"
 
 
 def _visible_sections(user):
@@ -21,6 +33,7 @@ def guide_index(request):
     return render(request, "guide/index.html", {
         "sections": sections,
         "general_files": general_files,
+        "sample_url": SAMPLE_URL,
     })
 
 
@@ -52,3 +65,77 @@ def guide_file_download(request, file_id):
         as_attachment=True,
         filename=guide_file.filename,
     )
+
+
+DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _download(content, content_type, filename, fixed_count):
+    response = HttpResponse(content, content_type=content_type)
+    response.headers["Content-Disposition"] = content_disposition_header(True, filename)
+    # Страница показывает это число после скачивания
+    response.headers["X-Gost-Fixes"] = str(fixed_count)
+    return response
+
+
+def _fixed_name(filename):
+    return f"{os.path.splitext(filename)[0]} (исправлено по ГОСТ).docx"
+
+
+def _fixed_files_response(results):
+    """Один исправленный файл отдаётся как .docx, несколько — архивом."""
+    fixed = [result for result in results if not result.error]
+    fixed_count = sum(len(result.applied) for result in fixed)
+
+    if len(results) == 1:
+        return _download(fixed[0].content, DOCX_TYPE, _fixed_name(fixed[0].filename), fixed_count)
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        notes = []
+        for position, result in enumerate(results, start=1):
+            if result.error:
+                notes += [f"{result.filename}: не исправлен. {result.error}", ""]
+                continue
+            # Номер в имени: в архив могут попасть файлы с одинаковыми названиями
+            archive.writestr(f"{position}. {_fixed_name(result.filename)}", result.content)
+            applied = result.applied or ["исправлять было нечего"]
+            notes += [f"{result.filename}:"] + [f"  - {line}" for line in applied] + [""]
+        archive.writestr("Что исправлено.txt", "\ufeff" + "\n".join(notes))
+    return _download(buffer.getvalue(), "application/zip", "ГОСТ-исправление.zip", fixed_count)
+
+
+@login_required
+def gost_check(request):
+    """Проверка и автоисправление работ по ГОСТ 7.32-2017. Файлы разбираются на лету и нигде не сохраняются."""
+    reports = []
+
+    if request.method == "POST":
+        form = GostCheckForm(request.POST, request.FILES)
+        if form.is_valid():
+            files = form.cleaned_data["files"]
+            if request.POST.get("action") == "fix":
+                results = [fix_docx(file, file.name) for file in files]
+                if any(not result.error for result in results):
+                    return _fixed_files_response(results)
+                form.add_error("files", results[0].error)
+            else:
+                reports = [check_docx(file, file.name) for file in files]
+    else:
+        form = GostCheckForm()
+
+    return render(request, "guide/check.html", {
+        "form": form,
+        "reports": reports,
+        "fixable_count": sum(report.fixable_count for report in reports),
+        # Тексты отчётов для кнопки «Скачать»: файл собирает браузер, сервер их не хранит
+        "report_texts": [
+            {"filename": report.filename, "text": report_to_text(report)}
+            for report in reports
+        ],
+        "not_checked": NOT_CHECKED,
+        "disclaimer": DISCLAIMER,
+        "max_files": MAX_FILES,
+        "max_file_size_mb": MAX_FILE_SIZE // (1024 * 1024),
+        "sample_url": SAMPLE_URL,
+    })
