@@ -39,29 +39,29 @@
 
 ## Скриншоты
 
-<img width="1670" height="806" alt="Screenshot From 2026-05-29 06-38-17" src="docs/screenshots/home.png" />
-Минималистичный дизай, автотема, календарь событий
+Скриншоты сделаны в светлой теме на локальном экземпляре ScienceHub ВолГУ.
+
+### Главная страница
+
+![Главная страница с поиском по научным работам и разделами справочника по ГОСТ](docs/screenshots/home.png)
+
+### Карточка научной работы
+
+![Карточка опубликованной работы с данными автора и файлом первой версии](docs/screenshots/work.png)
+
+### Обсуждение работы
+
+![Форма добавления комментария к научной работе](docs/screenshots/comments.png)
+
+### Календарь
+
+![Месячный календарь в светлой теме с возможностью добавить личную запись](docs/screenshots/calendar.png)
+
+### Регистрация с подтверждением почты ВолГУ
+
+![Форма регистрации с подтверждением адреса в домене volsu.ru](docs/screenshots/registration.png)
 
 ---
-
-<img width="1653" height="875" alt="Screenshot From 2026-05-29 06-38-46" src="docs/screenshots/work.png" />
-Поддержка разметок Latex, Markdown и программиного кода в описании работы
-
----
-
-<img width="1653" height="875" alt="Screenshot From 2026-05-29 06-39-13" src="docs/screenshots/comments.png" />
-Верификация почты ВолГУ кодом доступа
-
----
-
-Комментарии
-
----
-
-<img width="1653" height="875" alt="Screenshot From 2026-05-29 06-39-29" src="docs/screenshots/registration.png" />
-
-
-
 
 ## ⚙️ Установка (локально)
 
