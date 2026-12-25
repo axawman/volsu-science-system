@@ -25,6 +25,8 @@
                     <div class="mb-4">
                         <label for="{{ form.photo.id_for_label }}" class="form-label">Фотография профиля</label>
                         {{ form.photo }}
+                        <div class="form-text">До 5 МиБ и 16 мегапикселей. Фотография профиля общедоступна.</div>
+                        {{ form.photo.errors }}
                     </div>
 
                     <div class="d-flex gap-2">

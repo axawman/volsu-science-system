@@ -28,6 +28,7 @@ class WorkDetailMathTests(TestCase):
         self.assertContains(response, "load: ['ui/safe']")
         self.assertContains(response, "mathjax@3.2.2/")
         self.assertNotContains(response, "mathjax@3/")
+        self.assertContains(response, 'dompurify@3.5.1/dist/purify.min.js" integrity="sha384-')
         # Автоматическая обработка всей страницы задела бы и комментарии
         self.assertContains(response, "typeset: false")
 
@@ -60,7 +61,7 @@ class WorkAccessMatrixTests(TestCase):
 
     def setUp(self):
         self.users = {
-            "author": User.objects.create_user("author", password="password"),
+            "author": User.objects.create_user("author", email="student@example.com", password="password"),
             "other": User.objects.create_user("other", password="password"),
             "admin": User.objects.create_user("admin", password="password", is_staff=True, is_superuser=True),
         }
@@ -101,6 +102,7 @@ class WorkAccessMatrixTests(TestCase):
             with self.subTest(viewer=viewer, status=status, visibility=visibility, place="detail"):
                 response = self.client.get(reverse("work_detail", kwargs={"work_id": work.id}))
                 self.assertEqual(response.status_code, 200 if visible else 403)
+                self.assertEqual(self.users["author"].email.encode() in response.content, viewer == "author")
 
             with self.subTest(viewer=viewer, status=status, visibility=visibility, place="file"):
                 response = self.client.get(reverse("download_version_file", kwargs={
@@ -126,6 +128,12 @@ class WorkAccessMatrixTests(TestCase):
             with self.subTest(viewer=viewer, status=status, visibility=visibility, place="search"):
                 response = self.client.get(reverse("home"), {"q": f"секрет-{status}-{visibility}"})
                 self.assertEqual(work in response.context["search_results"], visible)
+
+    def test_direct_media_url_never_serves_work_versions(self):
+        _, _, attachment = self.works[("draft", "private")]
+        for debug in (True, False):
+            with self.settings(DEBUG=debug):
+                self.assertEqual(self.client.get(attachment.file.url).status_code, 404)
 
     def test_section_counts_follow_visibility(self):
         expected = {"anonymous": 1, "other": 1, "author": 4, "admin": 4}

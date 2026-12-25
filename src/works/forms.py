@@ -2,6 +2,9 @@ from django import forms
 from .models import Work, WorkVersion
 
 
+MAX_UPLOAD_BYTES = 24 * 1024 * 1024
+
+
 class MultipleFileInput(forms.ClearableFileInput):
     allow_multiple_selected = True
 
@@ -20,7 +23,10 @@ class MultipleFileField(forms.FileField):
         if not isinstance(data, (list, tuple)):
             data = [data]
 
-        return [single_file_clean(item, initial) for item in data]
+        files = [single_file_clean(item, initial) for item in data]
+        if sum(item.size for item in files) > MAX_UPLOAD_BYTES:
+            raise forms.ValidationError("Суммарный размер файлов не должен превышать 24 МиБ.")
+        return files
 
 
 class WorkCreateForm(forms.ModelForm):

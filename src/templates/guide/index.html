@@ -36,6 +36,14 @@
     </div>
 
     <div class="col-lg-4">
+        <div class="card-soft p-4 mb-4">
+            <h2 class="section-title mb-3">Проверка работы</h2>
+            <div class="meta mt-0 mb-3">
+                Проверка оформления DOCX по ГОСТ 7.32-2017. Можно скачать отчёт и исправленную копию.
+            </div>
+            <a href="{% url 'gost_check' %}" class="btn btn-primary btn-sm">Проверить работу</a>
+        </div>
+
         <div class="card-soft p-4">
             <h2 class="section-title mb-3">Шаблоны и файлы</h2>
 
@@ -44,6 +52,15 @@
             {% else %}
                 <p class="text-soft mb-0">Файлы пока не загружены.</p>
             {% endif %}
+        </div>
+
+        <div class="card-soft p-4 mt-4">
+            <h2 class="section-title mb-3">Образец оформления</h2>
+            <div class="meta mt-0 mb-2">
+                Методические рекомендации НИУ ВШЭ по ГОСТ 7.32-2017: в приложении В — шаблоны реферата,
+                содержания, введения, разделов, заключения, списка источников и приложений.
+            </div>
+            <a href="{{ sample_url }}" target="_blank" rel="noopener noreferrer" class="small">Скачать образец (.docx, сайт НИУ ВШЭ)</a>
         </div>
 
         <div class="card-soft p-4 mt-4">

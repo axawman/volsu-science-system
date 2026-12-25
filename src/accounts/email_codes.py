@@ -3,7 +3,7 @@
 import secrets
 from datetime import timedelta
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
@@ -21,19 +21,24 @@ class CodeError(Exception):
         self.retry_after = retry_after
 
 
-def _hash(email, purpose, code):
-    return salted_hmac("accounts.email_code", f"{purpose}:{email}:{code}", algorithm="sha256").hexdigest()
+def _hash(email, purpose, code, user):
+    binding = user.get_session_auth_hash() + str(user.pk) if user else ""
+    return salted_hmac("accounts.email_code", f"{purpose}:{email}:{binding}:{code}", algorithm="sha256").hexdigest()
 
 
 def _seconds_until(moment, now):
     return max(1, int((moment - now).total_seconds()) + 1)
 
 
-def issue_code(email, purpose):
+def issue_code(email, purpose, *, user=None):
     """Создаёт новый код и аннулирует прежние. Возвращает (код, запись)."""
     now = timezone.now()
 
     with transaction.atomic():
+        # При первой отправке ещё нет строки для SELECT FOR UPDATE.
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [f"{purpose}:{email}"])
         recent = list(
             EmailCode.objects
             .select_for_update()
@@ -56,7 +61,7 @@ def issue_code(email, purpose):
         record = EmailCode.objects.create(
             email=email,
             purpose=purpose,
-            code_hash=_hash(email, purpose, code),
+            code_hash=_hash(email, purpose, code, user),
             expires_at=now + CODE_TTL,
         )
 
@@ -64,7 +69,7 @@ def issue_code(email, purpose):
     return code, record
 
 
-def verify_code(email, purpose, code):
+def verify_code(email, purpose, code, *, user=None):
     """Проверяет код и погашает его. При ошибке бросает CodeError с текстом для пользователя."""
     now = timezone.now()
     error = None
@@ -81,7 +86,9 @@ def verify_code(email, purpose, code):
         )
         if record is None:
             error = "Код устарел или не запрашивался. Запросите новый код."
-        elif constant_time_compare(record.code_hash, _hash(email, purpose, (code or "").strip())):
+        elif (purpose != EmailCode.PURPOSE_LOGIN or user is not None) and constant_time_compare(
+            record.code_hash, _hash(email, purpose, (code or "").strip(), user)
+        ):
             record.used_at = now
             record.save(update_fields=["used_at"])
         else:

@@ -18,13 +18,13 @@ def user_is_admin(user):
 
 
 def can_manage_admin_target(actor, target):
-    if actor == target:
+    if not actor.is_superuser or actor == target:
         return False
 
-    if not hasattr(target, "profile") or not user_is_admin(target):
+    if not user_is_admin(target):
         return True
 
-    if target.profile.is_primary_admin:
+    if not hasattr(target, "profile") or target.profile.is_primary_admin:
         return False
 
     if hasattr(actor, "profile") and actor.profile.is_primary_admin:
@@ -126,7 +126,21 @@ class UserAdmin(BaseUserAdmin):
     def get_actions(self, request):
         actions = super().get_actions(request)
         actions.pop("delete_selected", None)
+        if not request.user.is_superuser:
+            actions.pop("make_admin", None)
+            actions.pop("remove_admin", None)
         return actions
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser and super().has_add_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        # Это разрешение проверяется и на отдельной странице смены пароля.
+        if not request.user.is_superuser:
+            return False
+        if obj is not None and obj != request.user and not can_manage_admin_target(request.user, obj):
+            return False
+        return super().has_change_permission(request, obj)
 
     def has_delete_permission(self, request, obj=None):
         if obj is not None and not can_manage_admin_target(request.user, obj):
@@ -160,6 +174,8 @@ class UserAdmin(BaseUserAdmin):
         updated = 0
 
         for user in queryset.select_related("profile"):
+            if not can_manage_admin_target(request.user, user):
+                continue
             profile, _ = Profile.objects.get_or_create(
                 user=user,
                 defaults={"full_name": user.username},

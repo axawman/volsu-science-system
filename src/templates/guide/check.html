@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Проверка по ГОСТ — ScienceHub ВолГУ{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'guide/check.css' %}">
+<script src="{% static 'guide/check.js' %}" defer></script>
+{% endblock %}
+
+{% block content %}
+<div class="gost" id="gost-check">
+    <header class="gost-heading">
+        <div>
+            <h1>Проверка оформления</h1>
+            <p class="mb-0 text-soft">ГОСТ 7.32-2017</p>
+        </div>
+        <a href="{% url 'guide_index' %}" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+            Справочник
+        </a>
+    </header>
+
+    <form method="post" enctype="multipart/form-data" id="gost-check-form"
+          data-limit="{{ max_files }}" data-max-size="{{ max_file_size_mb }}" data-max-total="{{ max_total_mb }}">
+        {% csrf_token %}
+        <div id="gost-upload" class="gost-panel">
+            <div class="gost-picker">
+                <label for="{{ form.files.id_for_label }}" class="form-label fw-semibold">Документы Word (.docx)</label>
+                {{ form.files }}
+            </div>
+            <button type="button" id="gost-drop" class="gost-drop" data-browse aria-describedby="gost-limits" hidden>
+                <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M20 26V5m-8 8 8-8 8 8M5 24v7q0 4 4 4h22q4 0 4-4v-7"/></svg>
+                <strong>Перетащите документы сюда</strong>
+                <span class="btn btn-primary">Выбрать файлы</span>
+            </button>
+            <div id="gost-selection" hidden>
+                <div class="gost-row">
+                    <h2 class="mb-0">Документы</h2>
+                    <button type="button" class="gost-link" data-browse>+ Добавить файлы</button>
+                </div>
+                <ul id="gost-files" class="list-unstyled mb-0"></ul>
+                <div id="gost-total" class="small text-soft" aria-live="polite"></div>
+            </div>
+            <p id="gost-limits" class="small text-soft">
+                До {{ max_files }} файлов .docx, до {{ max_file_size_mb }} МиБ каждый и {{ max_total_mb }} МиБ суммарно
+            </p>
+            <div class="gost-actions" id="gost-submit">
+                <button type="submit" class="btn btn-primary">Проверить</button>
+                <button type="submit" name="action" value="fix" class="btn btn-outline-primary">Исправить и скачать</button>
+            </div>
+            <p class="gost-privacy">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
+                Файлы не публикуются. Исправления сохраняются в копии.
+            </p>
+        </div>
+    </form>
+
+    <div id="gost-check-errors" role="alert" tabindex="-1">{% if form.errors %}
+        {% for error in form.files.errors %}<div>{{ error }}</div>{% endfor %}
+        {% for error in form.non_field_errors %}<div>{{ error }}</div>{% endfor %}
+    {% endif %}</div>
+    <div id="gost-check-status" role="status" tabindex="-1"></div>
+
+    <div id="gost-check-results" tabindex="-1">
+        {% if reports %}{% include "guide/_reports.html" %}{% endif %}
+    </div>
+
+    <div id="gost-help">
+        <details>
+            <summary>Что проверяется</summary>
+            <p>Размеры листа и полей, шрифт, интервалы, отступы и нумерация страниц. Отдельно проверяются разделы работы, заголовки, подписи, ссылки на рисунки, таблицы и источники.</p>
+        </details>
+        <details>
+            <summary>Что можно исправить автоматически</summary>
+            <p>Поля, шрифт, интервалы, отступы, номера страниц, оформление заголовков и подписей. Пропущенные разделы, подписи и ссылки добавьте вручную.</p>
+            <p>Для одного документа вы получите копию .docx, для нескольких — архив ZIP с перечнем изменений.</p>
+        </details>
+        <details>
+            <summary>Что проверить вручную</summary>
+            <ul>{% for item in not_checked %}<li>{{ item|capfirst }}</li>{% endfor %}</ul>
+        </details>
+        <a class="gost-sample" href="{{ sample_url }}" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+            Образец оформления НИУ ВШЭ (.docx)
+        </a>
+    </div>
+</div>
+{% endblock %}

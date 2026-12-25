@@ -16,6 +16,7 @@
                     </a>
                 {% endfor %}
             </nav>
+            <a href="{% url 'gost_check' %}" class="btn btn-outline-primary btn-sm w-100 mt-3">Проверить работу</a>
         </div>
     </aside>
 
@@ -226,8 +227,8 @@
 {% if section.content %}
     {{ section.content|json_script:"guide-content-data" }}
 
-    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.1/dist/purify.min.js" integrity="sha384-0wW2WsM7JTc/TTsxe+kNSzU+dvZH64ADzDeTAofsegjyZ0zHFqR13c2PNlRYidAV" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" integrity="sha384-/TQbtLCAerC3jgaim+N78RZSDYV7ryeoBCVqTuzRrFec2akfBkHS7ACQ3PQhvMVi" crossorigin="anonymous"></script>
 
     <script>
     (() => {
@@ -245,7 +246,11 @@
             gfm: true
         });
 
-        contentEl.innerHTML = DOMPurify.sanitize(marked.parse(source));
+        contentEl.innerHTML = DOMPurify.sanitize(marked.parse(source), {
+            USE_PROFILES: {html: true},
+            FORBID_TAGS: ["style", "form", "button", "select", "textarea"],
+            FORBID_ATTR: ["style", "id", "name"]
+        });
 
         contentEl.querySelectorAll("a[href]").forEach((link) => {
             if (link.hostname && link.hostname !== window.location.hostname) {

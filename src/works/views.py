@@ -4,6 +4,7 @@ from io import BytesIO
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
@@ -307,6 +308,7 @@ def _ensure_work_visible_to_user(request, work):
 
 
 @login_required
+@never_cache
 def download_version_archive(request, work_id, version_id):
     work = get_object_or_404(Work, id=work_id)
     _ensure_work_visible_to_user(request, work)
@@ -332,6 +334,7 @@ def download_version_archive(request, work_id, version_id):
     return FileResponse(archive_buffer, as_attachment=True, filename=archive_name)
 
 
+@never_cache
 def download_version_file(request, work_id, version_id, file_id):
     work = get_object_or_404(Work, id=work_id)
     _ensure_work_visible_to_user(request, work)

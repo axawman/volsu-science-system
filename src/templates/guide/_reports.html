@@ -1,0 +1,112 @@
+<div class="gost-row gost-tools">
+    <a href="{% url 'gost_check' %}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M11 5l-7 7 7 7"/></svg>
+        Новая проверка
+    </a>
+    {% if reports|length > 1 %}
+        <button type="button" class="gost-link" data-download-report="all">Скачать все отчёты (.txt)</button>
+        {% if fixable_count %}
+            <button type="submit" form="gost-check-form" name="action" value="fix"
+                    class="btn btn-primary" data-fix>Исправить и скачать ZIP</button>
+        {% endif %}
+    {% endif %}
+</div>
+{% for report in reports %}
+    <section class="gost-panel gost-report" aria-labelledby="gost-name-{{ forloop.counter }}">
+        <div class="gost-row">
+            <h2 id="gost-name-{{ forloop.counter }}" class="gost-name">{{ report.filename }}</h2>
+            <button type="button" class="gost-link" data-download-report="{{ forloop.counter0 }}">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+                Скачать отчёт (.txt)
+            </button>
+        </div>
+        {% if report.error %}
+            <p class="gost-fail mt-3 mb-0">{{ report.error }}</p>
+        {% else %}
+            {% with issues=report.issues %}
+            <div class="gost-verdict">
+                {% if report.fail_count %}<span class="gost-fail">Нарушений: {{ report.fail_count }}</span>{% endif %}
+                {% if report.warn_count %}<span class="gost-warn">Замечаний: {{ report.warn_count }}</span>{% endif %}
+                {% if report.skip_count %}<span class="gost-warn">Не проверено: {{ report.skip_count }}</span>{% endif %}
+                {% if not issues %}
+                    <span class="gost-ok">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>
+                        Нарушений не найдено
+                    </span>
+                {% endif %}
+            </div>
+            {% for finding in issues %}
+                <div class="gost-issue">
+                    <div class="gost-row">
+                        <h3>{{ finding.title }}</h3>
+                        <a href="{% url 'guide_section' finding.guide_slug %}" target="_blank" rel="noopener"
+                           aria-label="Открыть справочник, {{ finding.clause }}">{{ finding.clause }} ↗</a>
+                    </div>
+                    {% if finding.rule_id == "margins" and finding.examples %}
+                        {% for example in finding.examples %}<p>{{ example|capfirst }}</p>{% endfor %}
+                    {% else %}
+                        <p>{{ finding.message }}</p>
+                        {% if finding.examples|length > 1 %}
+                            <details>
+                                <summary>Примеры из документа</summary>
+                                <ul>{% for example in finding.examples %}<li>{{ example }}</li>{% endfor %}</ul>
+                            </details>
+                        {% elif finding.examples %}
+                            <p>{{ finding.examples.0 }}</p>
+                        {% endif %}
+                    {% endif %}
+                    <div class="gost-hint">
+                        {% if issues|length > 1 %}
+                            <span class="gost-{{ finding.status }}">{{ finding.status_label }}</span>
+                        {% endif %}
+                        {% if finding.autofix and finding.rule_id == "margins" %}
+                            {% if issues|length > 1 or reports|length > 1 %}Можно исправить автоматически{% endif %}
+                        {% elif finding.autofix %}
+                            <span>В копии программа {{ finding.autofix }}.</span>
+                        {% else %}
+                            <span>Проверьте вручную</span>
+                        {% endif %}
+                    </div>
+                </div>
+            {% endfor %}
+            {% if report.fixable_count and reports|length == 1 %}
+                <div class="gost-actions">
+                    <button type="submit" form="gost-check-form" name="action" value="fix"
+                            class="btn btn-primary" data-fix>Исправить и скачать</button>
+                    <span class="small text-soft">Исходный файл не изменится</span>
+                </div>
+            {% endif %}
+            {% if report.ok_count or report.info_count %}
+                {% if reports|length > 1 %}
+                    <details class="gost-batch-info">
+                        <summary>Соответствует: {{ report.ok_count }}{% if report.info_count %} · Справка: {{ report.info_count }}{% endif %}</summary>
+                {% endif %}
+                <div class="gost-breakdown">
+                    {% if reports|length == 1 %}
+                        <div class="gost-row">
+                            <h3>{% if issues %}Остальные результаты{% else %}Результаты по разделам{% endif %}</h3>
+                            <span class="small text-soft">Соответствует: {{ report.ok_count }}{% if report.info_count %} · Справка: {{ report.info_count }}{% endif %}</span>
+                        </div>
+                    {% endif %}
+                    {% for group in report.other_groups %}
+                        <details>
+                            <summary>{{ group.title }}<span>{{ group.findings|length }}</span></summary>
+                            {% for finding in group.findings %}
+                                <div class="gost-rule">
+                                    <div class="gost-row">
+                                        <strong>{{ finding.title }}</strong>
+                                        <a href="{% url 'guide_section' group.slug %}" target="_blank" rel="noopener">{{ finding.clause }} ↗</a>
+                                    </div>
+                                    {% if finding.status == 'info' %}Справка. {% endif %}{{ finding.message }}
+                                </div>
+                            {% endfor %}
+                        </details>
+                    {% endfor %}
+                </div>
+                {% if reports|length > 1 %}</details>{% endif %}
+            {% endif %}
+            {% endwith %}
+        {% endif %}
+    </section>
+{% endfor %}
+{{ report_texts|json_script:"gost-report-texts" }}

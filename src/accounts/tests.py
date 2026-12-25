@@ -151,6 +151,7 @@ class ProfilePasswordChangeTests(TestCase):
         self.client.force_login(self.user)
 
         response = self.client.post(reverse("change_profile_password"), {
+            "current_password": "old-password",
             "password": "new-password",
             "password_repeat": "new-password",
         })
@@ -164,6 +165,7 @@ class ProfilePasswordChangeTests(TestCase):
         self.client.force_login(self.user)
 
         response = self.client.post(reverse("change_profile_password"), {
+            "current_password": "old-password",
             "password": "new-password",
             "password_repeat": "other-password",
         })
@@ -177,6 +179,7 @@ class ProfilePasswordChangeTests(TestCase):
         self.client.force_login(self.user)
 
         response = self.client.post(reverse("change_profile_password"), {
+            "current_password": "old-password",
             "password": "12345678",
             "password_repeat": "12345678",
         })
@@ -356,14 +359,14 @@ class LoginCodeTests(TestCase):
             password="correct-password",
         )
 
-    def test_login_shows_register_prompt_for_unknown_email(self):
+    def test_login_uses_same_message_for_unknown_email(self):
         response = self.client.post("/login/", {
             "username": "missing@example.com",
             "password": "password",
         })
 
-        self.assertContains(response, "Пользователь с такой почтой не зарегистрирован")
-        self.assertContains(response, "Зарегистрироваться")
+        self.assertContains(response, "Неверный логин или пароль.")
+        self.assertContains(response, "войти по коду с почты")
 
     def test_login_shows_email_code_prompt_for_wrong_password(self):
         response = self.client.post("/login/", {
@@ -371,7 +374,7 @@ class LoginCodeTests(TestCase):
             "password": "wrong-password",
         })
 
-        self.assertContains(response, "Неправильный пароль! Забыли?")
+        self.assertContains(response, "Неверный логин или пароль.")
         self.assertContains(response, "войти по коду с почты")
 
     def test_send_login_code_sends_six_digit_code(self):

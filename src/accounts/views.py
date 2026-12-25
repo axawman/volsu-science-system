@@ -15,6 +15,9 @@ from django.contrib import messages
 from django.contrib.auth import login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
+from django.contrib.sessions.models import Session
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.core.mail import BadHeaderError, send_mail
 from django.core.management import call_command
 from django.db.models import Prefetch
@@ -25,14 +28,15 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_POST
 
-from .decorators import admin_required
+from .decorators import primary_admin_required
 from .email_codes import CODE_TTL, RESEND_COOLDOWN, CodeError, issue_code, verify_code
 from .forms import DataImportForm, GroupChatMessageForm, ProfileEditForm, ProfilePasswordForm, RegisterForm
 from .models import EmailCode, GroupChatMessage, Profile
 from .services import assign_study_group_from_email
-from .signals import create_user_profile, save_user_profile
 
 BACKUP_FILENAME_PREFIX = "science_registry_backup"
 FIXTURE_FILENAME = "data.json"
@@ -47,6 +51,7 @@ logger = logging.getLogger(__name__)
 EXCLUDED_DUMPDATA_MODELS = [
     "admin.logentry",
     "sessions.session",
+    "accounts.emailcode",
     "contenttypes",
     "auth.permission",
 ]
@@ -68,6 +73,24 @@ def _normalize_email(email):
     return (email or "").strip().lower()
 
 
+def _valid_email(email):
+    try:
+        validate_email(email)
+    except ValidationError:
+        return False
+    return True
+
+
+def _login_user(email):
+    if not _valid_email(email):
+        return None
+    try:
+        user = User.objects.get(email__iexact=email)
+    except (User.DoesNotExist, User.MultipleObjectsReturned):
+        return None
+    return user if user.is_active else None
+
+
 def _make_username_from_email(email):
     base_username = re.sub(r"[^a-zA-Z0-9_]", "_", email.split("@", 1)[0]).strip("_") or "user"
     username = base_username
@@ -82,10 +105,15 @@ def _make_username_from_email(email):
 
 def _send_code_email(email, purpose, subject, intro):
     """Выдаёт код и отправляет письмо. Возвращает JsonResponse с ошибкой или None."""
+    user = _login_user(email) if purpose == EmailCode.PURPOSE_LOGIN else None
     try:
-        code, record = issue_code(email, purpose)
+        code, record = issue_code(email, purpose, user=user)
     except CodeError as error:
         return JsonResponse({"error": str(error), "retry_after": error.retry_after}, status=429)
+
+    # Для неизвестной почты действуют те же лимиты, но письмо не отправляется.
+    if purpose == EmailCode.PURPOSE_LOGIN and user is None:
+        return None
 
     minutes = int(CODE_TTL.total_seconds() // 60)
     try:
@@ -97,7 +125,7 @@ def _send_code_email(email, purpose, subject, intro):
             fail_silently=False,
         )
     except (BadHeaderError, OSError, smtplib.SMTPException, TimeoutError):
-        logger.exception("Не удалось отправить код на %s", email)
+        logger.error("Ошибка отправки одноразового кода")
         # Письмо не ушло — не засчитываем запрос, чтобы можно было сразу повторить
         record.delete()
         return JsonResponse({"error": "Не удалось отправить письмо. Попробуйте позже."}, status=502)
@@ -116,11 +144,8 @@ def _registration_email_is_verified(request, email):
 def send_registration_code(request):
     email = _normalize_email(request.POST.get("email"))
 
-    if not email.endswith("@volsu.ru"):
+    if not _valid_email(email) or not email.endswith("@volsu.ru"):
         return JsonResponse({"error": "Введите почту в домене @volsu.ru."}, status=400)
-
-    if User.objects.filter(email__iexact=email).exists():
-        return JsonResponse({"error": "Пользователь с такой почтой уже зарегистрирован."}, status=400)
 
     error_response = _send_code_email(
         email,
@@ -138,6 +163,7 @@ def send_registration_code(request):
 
 
 @require_POST
+@sensitive_post_parameters("code")
 def verify_registration_code(request):
     email = _normalize_email(request.POST.get("email"))
 
@@ -146,6 +172,10 @@ def verify_registration_code(request):
     except CodeError as error:
         return JsonResponse({"error": str(error)}, status=400)
 
+    if User.objects.filter(email__iexact=email).exists():
+        return JsonResponse({"error": "Эта почта уже зарегистрирована. Войдите в аккаунт."}, status=400)
+
+    request.session.cycle_key()
     request.session[REGISTRATION_VERIFIED_SESSION_KEY] = {
         "email": email,
         "expires_at": (timezone.now() + REGISTRATION_VERIFIED_TTL).isoformat(),
@@ -168,8 +198,8 @@ def _get_safe_login_redirect(request):
 def send_login_code(request):
     email = _normalize_email(request.POST.get("email"))
 
-    if not User.objects.filter(email__iexact=email, is_active=True).exists():
-        return JsonResponse({"error": "Пользователь с такой почтой не зарегистрирован."}, status=404)
+    if not _valid_email(email):
+        return JsonResponse({"error": "Введите корректный адрес почты."}, status=400)
 
     error_response = _send_code_email(
         email,
@@ -181,28 +211,30 @@ def send_login_code(request):
         return error_response
 
     return JsonResponse({
-        "message": "Код отправлен на почту.",
+        "message": "Если аккаунт активен, код придёт на почту.",
         "resend_after": int(RESEND_COOLDOWN.total_seconds()),
     })
 
 
 @require_POST
+@sensitive_post_parameters("code")
 def verify_login_code(request):
     email = _normalize_email(request.POST.get("email"))
 
+    user = _login_user(email)
     try:
-        verify_code(email, EmailCode.PURPOSE_LOGIN, request.POST.get("code"))
+        verify_code(email, EmailCode.PURPOSE_LOGIN, request.POST.get("code"), user=user)
     except CodeError as error:
         return JsonResponse({"error": str(error)}, status=400)
 
-    user = User.objects.filter(email__iexact=email, is_active=True).first()
-    if user is None:
-        return JsonResponse({"error": "Пользователь не найден или отключён."}, status=400)
-
     login(request, user)
+    request.session.cycle_key()
+    request.session["password_reset_user"] = user.pk
+    request.session["password_reset_until"] = (timezone.now() + CODE_TTL).timestamp()
     return JsonResponse({"redirect_url": _get_safe_login_redirect(request)})
 
 
+@sensitive_post_parameters("password1", "password2", "email_verification_code")
 def register_view(request):
     if request.user.is_authenticated:
         return redirect("/accounts/profile/")
@@ -214,6 +246,10 @@ def register_view(request):
 
             if not _registration_email_is_verified(request, email):
                 form.add_error("email", "Подтвердите почту кодом перед регистрацией.")
+                return render(request, "accounts/register.html", {"form": form})
+
+            if User.objects.filter(email__iexact=email).exists():
+                form.add_error("email", "Эта почта уже зарегистрирована. Войдите в аккаунт.")
                 return render(request, "accounts/register.html", {"form": form})
 
             user = form.save(commit=False)
@@ -234,6 +270,14 @@ def register_view(request):
     return render(request, "accounts/register.html", {"form": form})
 
 
+def _password_form(request, data=None):
+    verified = (
+        request.session.get("password_reset_user") == request.user.pk
+        and request.session.get("password_reset_until", 0) > timezone.now().timestamp()
+    )
+    return ProfilePasswordForm(request.user, data, verified=verified)
+
+
 @login_required
 def profile_view(request):
     from works.models import Work
@@ -244,7 +288,7 @@ def profile_view(request):
         "profile_user": request.user,
         "works": works,
         "is_own_profile": True,
-        "password_form": ProfilePasswordForm(),
+        "password_form": _password_form(request),
         "show_password_form": False,
     })
 
@@ -267,20 +311,24 @@ def public_profile_view(request, username):
         "profile_user": profile_user,
         "works": works,
         "is_own_profile": request.user.is_authenticated and request.user == profile_user,
-        "password_form": ProfilePasswordForm(),
+        "password_form": _password_form(request),
         "show_password_form": False,
     })
 
 
 @login_required
 @require_POST
+@sensitive_post_parameters()
 def change_profile_password_view(request):
     from works.models import Work
 
-    form = ProfilePasswordForm(request.POST)
+    form = _password_form(request, request.POST)
     if form.is_valid():
         request.user.set_password(form.cleaned_data["password"])
         request.user.save(update_fields=["password"])
+        request.session.pop("password_reset_user", None)
+        request.session.pop("password_reset_until", None)
+        EmailCode.objects.filter(email__iexact=request.user.email, used_at__isnull=True).update(used_at=timezone.now())
         update_session_auth_hash(request, request.user)
         messages.success(request, "Пароль обновлен.")
         return redirect("/accounts/profile/")
@@ -543,19 +591,31 @@ def group_chat_message_readers_view(request, message_id):
     return JsonResponse({"readers": readers})
 
 
-@admin_required
+@primary_admin_required
 def data_transfer_view(request):
     form = DataImportForm()
     return render(request, "accounts/data_transfer.html", {"form": form})
 
 
+MAX_BACKUP_FILES = 10000
+MAX_BACKUP_BYTES = 512 * 1024 * 1024
+
+
 def _safe_extract_zip(archive_file, destination):
     destination = Path(destination).resolve()
     with zipfile.ZipFile(archive_file) as archive:
-        for member in archive.infolist():
-            member_path = (destination / member.filename).resolve()
-            if not str(member_path).startswith(str(destination)):
-                raise ValueError("Архив содержит недопустимые пути")
+        members = archive.infolist()
+        if len(members) > MAX_BACKUP_FILES or sum(m.file_size for m in members) > MAX_BACKUP_BYTES:
+            raise ValueError("Превышен лимит распаковки архива (512 МиБ или 10 000 файлов).")
+        paths = set()
+        for member in members:
+            name = member.filename
+            path = Path(name)
+            if (not path.parts or path.is_absolute() or ".." in path.parts or "\\" in name
+                    or path in paths or not (destination / path).resolve().is_relative_to(destination)
+                    or (name not in {FIXTURE_FILENAME, METADATA_FILENAME} and path.parts[0] != MEDIA_DIRNAME)):
+                raise ValueError("Архив содержит недопустимые пути.")
+            paths.add(path)
         archive.extractall(destination)
 
 
@@ -571,67 +631,37 @@ def _build_export_metadata():
     }
 
 
-@admin_required
+@primary_admin_required
+@require_POST
+@never_cache
 def export_data_view(request):
     timestamp = timezone.now().strftime("%Y%m%d_%H%M%S")
     archive_name = f"{BACKUP_FILENAME_PREFIX}_{timestamp}.zip"
-
-    temp_dir = Path(tempfile.mkdtemp(prefix="science_registry_export_"))
-    export_dir = temp_dir / "export"
-    export_dir.mkdir(parents=True, exist_ok=True)
-
+    # FileResponse закроет временный файл после передачи, в том числе при обрыве связи.
+    output = tempfile.TemporaryFile()
     try:
-        fixture_path = export_dir / FIXTURE_FILENAME
-        metadata_path = export_dir / METADATA_FILENAME
-        media_export_dir = export_dir / MEDIA_DIRNAME
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as fixture:
+                call_command(
+                    "dumpdata", format="json", indent=2, natural_foreign=True, natural_primary=True,
+                    exclude=EXCLUDED_DUMPDATA_MODELS, stdout=fixture,
+                )
+                fixture.seek(0)
+                with archive.open(FIXTURE_FILENAME, "w") as data:
+                    shutil.copyfileobj(fixture.buffer, data)
+            archive.writestr(METADATA_FILENAME, json.dumps(_build_export_metadata(), ensure_ascii=False))
+            media_root = Path(settings.MEDIA_ROOT)
+            for path in media_root.rglob("*"):
+                if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(media_root.resolve()):
+                    archive.write(path, Path(MEDIA_DIRNAME) / path.relative_to(media_root))
 
-        with fixture_path.open("w", encoding="utf-8") as fixture_file:
-            call_command(
-                "dumpdata",
-                format="json",
-                indent=2,
-                natural_foreign=True,
-                natural_primary=True,
-                exclude=EXCLUDED_DUMPDATA_MODELS,
-                stdout=fixture_file,
-            )
-
-        metadata_path.write_text(
-            json.dumps(_build_export_metadata(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-
-        media_root = Path(settings.MEDIA_ROOT)
-        if media_root.exists():
-            shutil.copytree(media_root, media_export_dir, dirs_exist_ok=True)
-        else:
-            media_export_dir.mkdir(parents=True, exist_ok=True)
-
-        archive_path = temp_dir / archive_name
-        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for file_path in export_dir.rglob("*"):
-                if file_path.is_file():
-                    archive.write(file_path, arcname=file_path.relative_to(export_dir))
-
-        response = FileResponse(open(archive_path, "rb"), as_attachment=True, filename=archive_name)
+        output.seek(0)
+        response = FileResponse(output, as_attachment=True, filename=archive_name)
         response["X-Backup-Format"] = "2"
         return response
-    finally:
-        pass
-
-
-def _disconnect_profile_signals():
-    from django.db.models.signals import post_save
-
-    post_save.disconnect(create_user_profile, sender=User)
-    post_save.disconnect(save_user_profile, sender=User)
-
-
-def _reconnect_profile_signals():
-    from django.db.models.signals import post_save
-
-    post_save.connect(create_user_profile, sender=User)
-    post_save.connect(save_user_profile, sender=User)
+    except Exception:
+        output.close()
+        raise
 
 
 def _reset_sequences():
@@ -649,22 +679,25 @@ def _reset_sequences():
 
 
 def _restore_database_from_fixture(fixture_path: Path):
-    _disconnect_profile_signals()
-    try:
-        with transaction.atomic():
-            call_command("flush", interactive=False, verbosity=0)
-            call_command("migrate", interactive=False, verbosity=0)
-            call_command("loaddata", str(fixture_path), verbosity=0)
-            _reset_sequences()
-    finally:
-        _reconnect_profile_signals()
+    call_command("flush", interactive=False, verbosity=0)
+    call_command("loaddata", str(fixture_path), verbosity=0)
+    # Ранее созданные копии могли включать действующие коды.
+    EmailCode.objects.all().delete()
+    Session.objects.all().delete()
+    if not Profile.objects.filter(is_primary_admin=True, user__is_superuser=True, user__is_active=True).exists():
+        raise ValueError("Нет активного первичного администратора")
+    _reset_sequences()
 
 
 def _restore_media(media_dir: Path):
     media_root = Path(settings.MEDIA_ROOT)
-    if media_root.exists():
-        shutil.rmtree(media_root)
+    # MEDIA_ROOT может быть точкой монтирования Docker.
     media_root.mkdir(parents=True, exist_ok=True)
+    for item in media_root.iterdir():
+        if item.is_dir() and not item.is_symlink():
+            shutil.rmtree(item)
+        else:
+            item.unlink()
 
     if not media_dir.exists():
         return
@@ -687,77 +720,43 @@ def _backup_current_media(temp_dir: Path):
     return media_backup_dir
 
 
-def _restore_media_from_backup(media_backup_dir: Path):
-    _restore_media(media_backup_dir)
-
-
-@admin_required
+@primary_admin_required
+@require_POST
 def import_data_view(request):
-    if request.method != "POST":
-        return redirect("data_transfer")
-
     form = DataImportForm(request.POST, request.FILES)
     if not form.is_valid():
         return render(request, "accounts/data_transfer.html", {"form": form})
 
-    uploaded_archive = form.cleaned_data["archive"]
-    temp_dir = Path(tempfile.mkdtemp(prefix="science_registry_import_"))
-    archive_path = temp_dir / "import.zip"
-
-    media_backup_dir = _backup_current_media(temp_dir)
-
-    try:
-        with archive_path.open("wb") as destination:
-            for chunk in uploaded_archive.chunks():
-                destination.write(chunk)
-
+    with tempfile.TemporaryDirectory(prefix="science_registry_import_") as temp:
+        temp_dir = Path(temp)
         extract_dir = temp_dir / "extracted"
-        extract_dir.mkdir(parents=True, exist_ok=True)
-
+        fixture = extract_dir / FIXTURE_FILENAME
+        metadata = extract_dir / METADATA_FILENAME
         try:
-            _safe_extract_zip(archive_path, extract_dir)
-        except zipfile.BadZipFile:
-            form.add_error("archive", "Это не zip-архив")
-            return render(request, "accounts/data_transfer.html", {"form": form})
-        except ValueError as exc:
-            form.add_error("archive", str(exc))
-            return render(request, "accounts/data_transfer.html", {"form": form})
-
-        fixture_path = extract_dir / FIXTURE_FILENAME
-        metadata_path = extract_dir / METADATA_FILENAME
-        media_dir = extract_dir / MEDIA_DIRNAME
-
-        if not fixture_path.exists():
-            form.add_error("archive", f"В архиве нет файла {FIXTURE_FILENAME}")
+            _safe_extract_zip(form.cleaned_data["archive"], extract_dir)
+            if not fixture.is_file() or not metadata.is_file():
+                raise ValueError("В архиве отсутствуют данные или описание копии.")
+            info = json.loads(metadata.read_text(encoding="utf-8"))
+            if not isinstance(info, dict) or info.get("project") != "volsu-science-system" or info.get("format") != 2:
+                raise ValueError("Неподдерживаемый формат резервной копии.")
+        except (zipfile.BadZipFile, RuntimeError, OSError, ValueError):
+            form.add_error("archive", "Проверьте формат архива, имена файлов и размер распакованных данных.")
             return render(request, "accounts/data_transfer.html", {"form": form})
 
-        if not metadata_path.exists():
-            form.add_error("archive", f"В архиве нет файла {METADATA_FILENAME}")
-            return render(request, "accounts/data_transfer.html", {"form": form})
-
+        media_changed = False
         try:
-            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            form.add_error("archive", "Файл metadata.json поврежден")
+            media_backup = _backup_current_media(temp_dir)
+            with transaction.atomic():
+                _restore_database_from_fixture(fixture)
+                media_changed = True
+                _restore_media(extract_dir / MEDIA_DIRNAME)
+        except Exception as error:
+            logger.error("Ошибка восстановления резервной копии (%s)", type(error).__name__)
+            if media_changed:
+                _restore_media(media_backup)
+            form.add_error("archive", "Не удалось восстановить резервную копию. Проверьте журнал сервера.")
             return render(request, "accounts/data_transfer.html", {"form": form})
 
-        if metadata.get("project") != "volsu-science-system":
-            form.add_error("archive", "Архив не относится к этому проекту")
-            return render(request, "accounts/data_transfer.html", {"form": form})
-
-        _restore_database_from_fixture(fixture_path)
-        _restore_media(media_dir)
-
-        logout(request)
-        messages.success(request, "Данные успешно импортированы. Состояние проекта восстановлено. Войдите снова.")
-        return redirect("login")
-    except Exception as exc:
-        try:
-            _restore_media_from_backup(media_backup_dir)
-        except Exception:
-            pass
-
-        form.add_error("archive", f"Ошибка импорта: {exc}")
-        return render(request, "accounts/data_transfer.html", {"form": form})
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    logout(request)
+    messages.success(request, "Данные успешно импортированы. Войдите снова.")
+    return redirect("login")
