@@ -16,16 +16,15 @@ from collections import Counter
 
 from docx.oxml import OxmlElement
 
-from .document import APPENDIX, CORRECT_NAMES, REFERAT, _has_page_field, _page_field_alignment, w
-from .rules import A4, CAPTION_REST, MARGINS, MARGIN_NAMES, plural
+from .document import APPENDIX, CORRECT_NAMES, REFERAT, TWIPS_PER_MM, _has_page_field, _page_field_alignment, w
+from .rules import A4, CAPTION_REST, MARGINS, MARGIN_NAMES, is_a4, outside_page_tolerance, plural
 
 logger = logging.getLogger(__name__)
 
 VAL = w("val")
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
-A4_TWIPS = (11906, 16838)
-MARGIN_TWIPS = {"left": 1701, "right": 851, "top": 1134, "bottom": 1134}
+A4_TWIPS = tuple(round(mm * TWIPS_PER_MM) for mm in A4)
 INDENT = 709          # 1,25 см
 MIN_SIZE = 12
 FONT = "Times New Roman"
@@ -153,23 +152,19 @@ def fix_page(model, document):
     margins_fixed = set()
 
     for element, section in zip(document.element.body.iter(w("sectPr")), model.sections):
-        landscape = bool(section.width and section.height and section.width > section.height)
-
-        if section.width and section.height:
-            size = sorted((section.width, section.height))
-            if any(abs(value - required) > 57 for value, required in zip(size, A4_TWIPS)):
-                page = element.get_or_add_pgSz()
-                width, height = reversed(A4_TWIPS) if landscape else A4_TWIPS
-                page.set(w("w"), str(width))
-                page.set(w("h"), str(height))
-                resized = True
+        if section.width and section.height and not is_a4((section.width, section.height)):
+            page = element.get_or_add_pgSz()
+            width, height = reversed(A4_TWIPS) if section.landscape else A4_TWIPS
+            page.set(w("w"), str(width))
+            page.set(w("h"), str(height))
+            resized = True
 
         # Альбомные страницы проверка пропускает — не трогаем их и здесь
-        if section.margins and not landscape:
+        if section.margins and not section.landscape:
             for side, required in MARGINS.items():
                 value = section.margins.get(side)
-                if value is not None and abs(value / 56.7 - required) > 1:
-                    element.get_or_add_pgMar().set(w(side), str(MARGIN_TWIPS[side]))
+                if value is not None and outside_page_tolerance(value, required):
+                    element.get_or_add_pgMar().set(w(side), str(round(required * TWIPS_PER_MM)))
                     margins_fixed.add(MARGIN_NAMES[side])
 
     if resized:

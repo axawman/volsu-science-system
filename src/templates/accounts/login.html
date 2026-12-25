@@ -23,29 +23,16 @@
                         {{ form.password }}
                     </div>
 
-                    {% if form.email_not_registered %}
-                        <div class="alert alert-warning">
-                            Пользователь с такой почтой не зарегистрирован.
-                            <div class="mt-2">
-                                <a href="/accounts/register/" class="btn btn-outline-primary btn-sm">
-                                    Зарегистрироваться
-                                </a>
-                            </div>
-                        </div>
-                    {% elif form.password_invalid_for_registered_email %}
-                        <div class="alert alert-warning">
-                            <span>Неправильный пароль! Забыли?</span>
-                            <button class="login-code-link"
-                                    type="button"
-                                    id="send-login-code-button">
-                                войти по коду с почты
-                            </button>
-                        </div>
-                    {% elif form.non_field_errors %}
-                        <div class="alert alert-warning">
-                            {{ form.non_field_errors|join:" " }}
-                        </div>
+                    {% if form.errors %}
+                        <div class="alert alert-warning">Неверный логин или пароль.</div>
                     {% endif %}
+                    <p>
+                        Забыли пароль? Можно
+                        <button class="login-code-link" type="button" id="send-login-code-button">
+                            войти по коду с почты
+                        </button>
+                        и в течение пяти минут задать новый пароль в профиле.
+                    </p>
 
                     <button type="submit" class="btn btn-primary w-100">Войти</button>
                 </form>

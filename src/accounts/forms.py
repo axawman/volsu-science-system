@@ -1,25 +1,21 @@
+from io import BytesIO
+from uuid import uuid4
+
 from django import forms
-from django.contrib.auth import authenticate
-from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth import authenticate, password_validation
+from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
 from django.contrib.auth.models import User
-from django.contrib.auth.forms import UserCreationForm
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
+from PIL import Image, ImageOps
+
 from .models import GroupChatMessage, Profile
 
 
 class EmailOrUsernameAuthenticationForm(AuthenticationForm):
-    error_messages = {
-        **AuthenticationForm.error_messages,
-        "unknown_email": "Пользователь с такой почтой не зарегистрирован.",
-    }
-
-    def __init__(self, request=None, *args, **kwargs):
-        super().__init__(request, *args, **kwargs)
-        self.email_not_registered = False
-        self.password_invalid_for_registered_email = False
-
     username = forms.CharField(
         label="Email",
+        max_length=254,
         widget=forms.TextInput(attrs={
             "class": "form-control",
             "autocomplete": "email",
@@ -27,6 +23,7 @@ class EmailOrUsernameAuthenticationForm(AuthenticationForm):
         }),
     )
     password = forms.CharField(
+        strip=False,
         label="Пароль",
         widget=forms.PasswordInput(attrs={
             "class": "form-control",
@@ -37,31 +34,18 @@ class EmailOrUsernameAuthenticationForm(AuthenticationForm):
     def clean(self):
         login_value = self.cleaned_data.get("username", "").strip()
         password = self.cleaned_data.get("password")
-        auth_username = login_value
-
-        if "@" in login_value:
-            user = User.objects.filter(email__iexact=login_value).first()
-
-            if not user:
-                self.email_not_registered = True
-                raise ValidationError(
-                    self.error_messages["unknown_email"],
-                    code="unknown_email",
-                )
-
-            auth_username = user.get_username()
-            self.cleaned_data["username"] = auth_username
-
         if login_value and password:
-            self.user_cache = authenticate(
-                self.request,
-                username=auth_username,
-                password=password,
-            )
+            username = login_value
+            if "@" in login_value:
+                try:
+                    username = User.objects.get(email__iexact=login_value).get_username()
+                except (User.DoesNotExist, User.MultipleObjectsReturned):
+                    # Как и ModelBackend, затрачиваем время на хеширование.
+                    User().set_password(password)
+                    raise self.get_invalid_login_error()
 
+            self.user_cache = authenticate(self.request, username=username, password=password)
             if self.user_cache is None:
-                if "@" in login_value:
-                    self.password_invalid_for_registered_email = True
                 raise self.get_invalid_login_error()
 
             self.confirm_login_allowed(self.user_cache)
@@ -84,10 +68,12 @@ class RegisterForm(UserCreationForm):
         fields = ["full_name", "email", "password1", "password2"]
 
     password1 = forms.CharField(
+        strip=False,
         label="Пароль",
         widget=forms.PasswordInput(attrs={"class": "form-control"})
     )
     password2 = forms.CharField(
+        strip=False,
         label="Подтверждение пароля",
         widget=forms.PasswordInput(attrs={"class": "form-control"})
     )
@@ -97,9 +83,6 @@ class RegisterForm(UserCreationForm):
 
         if not email.endswith("@volsu.ru"):
             raise forms.ValidationError("Для регистрации нужна почта в домене @volsu.ru.")
-
-        if User.objects.filter(email__iexact=email).exists():
-            raise forms.ValidationError("Пользователь с такой почтой уже зарегистрирован.")
 
         return email
 
@@ -114,10 +97,34 @@ class ProfileEditForm(forms.ModelForm):
             "photo": forms.ClearableFileInput(attrs={"class": "form-control"}),
         }
 
+    def clean_photo(self):
+        photo = self.cleaned_data["photo"]
+        if not isinstance(photo, UploadedFile):
+            return photo
+        if photo.size > 5 * 1024 * 1024 or photo.image.width * photo.image.height > 16_000_000:
+            raise ValidationError("Выберите фотографию до 5 МиБ и 16 мегапикселей.")
+        try:
+            photo.seek(0)
+            with Image.open(photo) as image:
+                image.thumbnail((1600, 1600))
+                pixels = ImageOps.exif_transpose(image).convert("RGBA")
+                pixels.info.clear()
+                output = BytesIO()
+                pixels.save(output, "PNG")
+        except (OSError, ValueError, Image.DecompressionBombError):
+            raise ValidationError("Не удалось прочитать фотографию.")
+        return SimpleUploadedFile(f"{uuid4().hex}.png", output.getvalue(), "image/png")
+
 
 class ProfilePasswordForm(forms.Form):
+    current_password = forms.CharField(
+        label="Текущий пароль",
+        strip=False,
+        widget=forms.PasswordInput(attrs={"class": "form-control", "autocomplete": "current-password"}),
+    )
     password = forms.CharField(
-        label="Введите пароль",
+        label="Новый пароль",
+        strip=False,
         min_length=9,
         widget=forms.PasswordInput(attrs={
             "class": "form-control",
@@ -129,6 +136,7 @@ class ProfilePasswordForm(forms.Form):
         },
     )
     password_repeat = forms.CharField(
+        strip=False,
         label="Повторите пароль",
         widget=forms.PasswordInput(attrs={
             "class": "form-control",
@@ -138,6 +146,23 @@ class ProfilePasswordForm(forms.Form):
             "required": "Повторите пароль.",
         },
     )
+
+    def __init__(self, user, *args, verified=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user
+        if verified:
+            del self.fields["current_password"]
+
+    def clean_current_password(self):
+        password = self.cleaned_data["current_password"]
+        if not self.user.check_password(password):
+            raise ValidationError("Неверный текущий пароль.")
+        return password
+
+    def clean_password(self):
+        password = self.cleaned_data["password"]
+        password_validation.validate_password(password, self.user)
+        return password
 
     def clean(self):
         cleaned_data = super().clean()

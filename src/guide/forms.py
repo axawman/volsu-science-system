@@ -29,7 +29,7 @@ class GostCheckForm(forms.Form):
                 )
             if file.size > MAX_FILE_SIZE:
                 raise forms.ValidationError(
-                    f"«{file.name}»: файл больше {MAX_FILE_SIZE // (1024 * 1024)} МБ."
+                    f"«{file.name}»: файл больше {MAX_FILE_SIZE // (1024 * 1024)} МиБ."
                 )
 
         return files

@@ -1,416 +1,88 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Проверка по ГОСТ — ScienceHub ВолГУ{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'guide/check.css' %}">
+<script src="{% static 'guide/check.js' %}" defer></script>
+{% endblock %}
 
 {% block content %}
-<div class="row g-4">
-    <div class="col-lg-8">
-        <div class="card-soft p-4 p-lg-5">
-            <h1 class="section-title guide-title mb-2">Проверка работы по ГОСТ</h1>
-            <p class="text-soft mb-3">
-                Загрузите отчёт о НИР, курсовую или выпускную работу в формате .docx — программа сверит оформление
-                с ГОСТ 7.32-2017, покажет, что нужно исправить, и сама поправит то, что можно исправить автоматически.
-            </p>
+<div class="gost" id="gost-check">
+    <header class="gost-heading">
+        <div>
+            <h1>Проверка оформления</h1>
+            <p class="mb-0 text-soft">ГОСТ 7.32-2017</p>
+        </div>
+        <a href="{% url 'guide_index' %}" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+            Справочник
+        </a>
+    </header>
 
-            <div class="guide-note mb-4">
-                Файлы проверяются сразу и нигде не сохраняются: работа не попадает в ваш профиль и в список работ,
-                результат виден только вам на этой странице.
-            </div>
-
-            <form method="post" enctype="multipart/form-data" id="gost-check-form">
-                {% csrf_token %}
-                <label class="form-label" for="{{ form.files.id_for_label }}">
-                    Файлы .docx — до {{ max_files }} за раз, каждый не больше {{ max_file_size_mb }} МБ
-                </label>
+    <form method="post" enctype="multipart/form-data" id="gost-check-form"
+          data-limit="{{ max_files }}" data-max-size="{{ max_file_size_mb }}" data-max-total="{{ max_total_mb }}">
+        {% csrf_token %}
+        <div id="gost-upload" class="gost-panel">
+            <div class="gost-picker">
+                <label for="{{ form.files.id_for_label }}" class="form-label fw-semibold">Документы Word (.docx)</label>
                 {{ form.files }}
-                <div id="gost-check-errors">
-                    {% for error in form.files.errors %}
-                        <div class="text-danger small mt-2">{{ error }}</div>
-                    {% endfor %}
-                    {% for error in form.non_field_errors %}
-                        <div class="text-danger small mt-2">{{ error }}</div>
-                    {% endfor %}
-                </div>
-
-                <div class="d-flex gap-2 flex-wrap mt-3">
-                    <button type="submit" class="btn btn-primary" data-busy-text="Проверяем…">Проверить</button>
-                    <button type="submit" name="action" value="fix" class="btn btn-outline-primary"
-                            data-busy-text="Исправляем…">
-                        Исправить и скачать
-                    </button>
-                </div>
-                <div class="meta mb-0" id="gost-check-status" role="status">
-                    «Исправить и скачать» отдаёт копию работы с исправленным оформлением: один файл — .docx,
-                    несколько — архив. Исходный файл не меняется.
-                </div>
-            </form>
-        </div>
-
-        <div id="gost-check-results">
-        {% if reports %}
-            <div class="d-flex align-items-center justify-content-between gap-3 flex-wrap mt-4 mb-3">
-                <h2 class="section-title mb-0">Результаты</h2>
-                <div class="d-flex gap-2 flex-wrap">
-                    {% if fixable_count %}
-                        <button type="submit" form="gost-check-form" name="action" value="fix"
-                                class="btn btn-primary btn-sm" data-busy-text="Исправляем…">
-                            Исправить автоматически и скачать
-                        </button>
-                    {% endif %}
-                    {% if reports|length > 1 %}
-                        <button type="button" class="btn btn-outline-primary btn-sm" data-download-report="all">
-                            Скачать все отчёты
-                        </button>
-                    {% endif %}
-                </div>
             </div>
-
-            {% for report in reports %}
-                <section class="card-soft p-4 mb-4 gost-report">
-                    <div class="d-flex align-items-start justify-content-between gap-3 flex-wrap">
-                        <div class="gost-report-heading">
-                            <h3 class="gost-report-file mb-1">{{ report.filename }}</h3>
-                            <div class="gost-verdict {% if report.error or report.fail_count %}gost-verdict-fail{% elif report.warn_count %}gost-verdict-warn{% else %}gost-verdict-ok{% endif %}">
-                                {{ report.verdict }}
-                            </div>
-                        </div>
-                        <button type="button"
-                                class="btn btn-outline-primary btn-sm"
-                                data-download-report="{{ forloop.counter0 }}">
-                            Скачать отчёт
-                        </button>
-                    </div>
-
-                    {% if report.error %}
-                        <p class="mt-3 mb-0">{{ report.error }}</p>
-                    {% else %}
-                        <div class="gost-summary mt-3">
-                            <span class="badge text-bg-danger">Нарушений: {{ report.fail_count }}</span>
-                            <span class="badge text-bg-warning">Замечаний: {{ report.warn_count }}</span>
-                            <span class="badge text-bg-success">Соответствует: {{ report.ok_count }}</span>
-                            {% if report.skip_count %}
-                                <span class="badge text-bg-secondary">Не проверено: {{ report.skip_count }}</span>
-                            {% endif %}
-                            {% if report.fixable_count %}
-                                <span class="badge text-bg-primary">С автоисправлением: {{ report.fixable_count }}</span>
-                            {% endif %}
-                        </div>
-
-                        {% for group in report.groups %}
-                            <div class="gost-group">
-                                <div class="d-flex align-items-baseline justify-content-between gap-3 flex-wrap">
-                                    <h4 class="gost-group-title mb-0">{{ group.title }}</h4>
-                                    <a href="{% url 'guide_section' group.slug %}" class="small">Правила в справочнике</a>
-                                </div>
-
-                                {% for finding in group.findings %}
-                                    <div class="gost-finding gost-finding-{{ finding.status }}">
-                                        <div class="gost-finding-head">
-                                            <span class="gost-status">{{ finding.status_label }}</span>
-                                            <span class="gost-finding-title">{{ finding.title }}</span>
-                                            <span class="meta m-0">{{ finding.clause }}</span>
-                                        </div>
-                                        <div class="gost-finding-message">{{ finding.message }}</div>
-                                        {% if finding.examples %}
-                                            <ul class="gost-examples">
-                                                {% for example in finding.examples %}
-                                                    <li>{{ example }}</li>
-                                                {% endfor %}
-                                            </ul>
-                                        {% endif %}
-                                        {% if finding.autofix %}
-                                            <div class="gost-autofix">Автоисправление: {{ finding.autofix }}.</div>
-                                        {% endif %}
-                                    </div>
-                                {% endfor %}
-                            </div>
-                        {% endfor %}
-                    {% endif %}
-                </section>
-            {% endfor %}
-
-            {{ report_texts|json_script:"gost-report-texts" }}
-        {% endif %}
+            <button type="button" id="gost-drop" class="gost-drop" data-browse aria-describedby="gost-limits" hidden>
+                <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M20 26V5m-8 8 8-8 8 8M5 24v7q0 4 4 4h22q4 0 4-4v-7"/></svg>
+                <strong>Перетащите документы сюда</strong>
+                <span class="btn btn-primary">Выбрать файлы</span>
+            </button>
+            <div id="gost-selection" hidden>
+                <div class="gost-row">
+                    <h2 class="mb-0">Документы</h2>
+                    <button type="button" class="gost-link" data-browse>+ Добавить файлы</button>
+                </div>
+                <ul id="gost-files" class="list-unstyled mb-0"></ul>
+                <div id="gost-total" class="small text-soft" aria-live="polite"></div>
+            </div>
+            <p id="gost-limits" class="small text-soft">
+                До {{ max_files }} файлов .docx, до {{ max_file_size_mb }} МиБ каждый и {{ max_total_mb }} МиБ суммарно
+            </p>
+            <div class="gost-actions" id="gost-submit">
+                <button type="submit" class="btn btn-primary">Проверить</button>
+                <button type="submit" name="action" value="fix" class="btn btn-outline-primary">Исправить и скачать</button>
+            </div>
+            <p class="gost-privacy">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
+                Файлы не публикуются. Исправления сохраняются в копии.
+            </p>
         </div>
+    </form>
+
+    <div id="gost-check-errors" role="alert" tabindex="-1">{% if form.errors %}
+        {% for error in form.files.errors %}<div>{{ error }}</div>{% endfor %}
+        {% for error in form.non_field_errors %}<div>{{ error }}</div>{% endfor %}
+    {% endif %}</div>
+    <div id="gost-check-status" role="status" tabindex="-1"></div>
+
+    <div id="gost-check-results" tabindex="-1">
+        {% if reports %}{% include "guide/_reports.html" %}{% endif %}
     </div>
 
-    <div class="col-lg-4">
-        <div class="card-soft p-4">
-            <h2 class="section-title mb-3">Что проверяется</h2>
-            <ul class="gost-side-list">
-                <li>формат листа, поля, шрифт, интервал, абзацный отступ, нумерация страниц;</li>
-                <li>наличие и порядок структурных элементов: реферат, содержание, введение, заключение, список источников;</li>
-                <li>оформление и нумерация заголовков;</li>
-                <li>подписи рисунков и таблиц, ссылки на них в тексте;</li>
-                <li>ссылки на источники.</li>
-            </ul>
-            <a href="{% url 'guide_index' %}" class="small">Открыть справочник по ГОСТ</a>
-        </div>
-
-        <div class="card-soft p-4 mt-4">
-            <h2 class="section-title mb-3">Что исправляется</h2>
-            <ul class="gost-side-list">
-                <li>формат листа, поля, шрифт, цвет, интервал, абзацный отступ, нумерация страниц;</li>
-                <li>запись и расположение заголовков, разрывы страниц перед ними;</li>
-                <li>запись и расположение подписей рисунков и названий таблиц;</li>
-                <li>номера в списке источников.</li>
-            </ul>
-            <div class="meta mt-0">
-                Недостающие части работы, номера разделов, подписи и ссылки программа не придумывает —
-                их нужно добавить самому. После исправления проверьте файл ещё раз и просмотрите его глазами.
-            </div>
-        </div>
-
-        <div class="card-soft p-4 mt-4">
-            <h2 class="section-title mb-3">Образец оформления</h2>
-            <div class="meta mt-0 mb-2">
-                Методические рекомендации НИУ ВШЭ по ГОСТ 7.32-2017: в приложении В — шаблоны всех частей отчёта.
-            </div>
-            <a href="{{ sample_url }}" target="_blank" rel="noopener noreferrer" class="small">Скачать образец (.docx, сайт НИУ ВШЭ)</a>
-        </div>
-
-        <div class="card-soft p-4 mt-4">
-            <h2 class="section-title mb-3">Что не проверяется</h2>
-            <ul class="gost-side-list">
-                {% for item in not_checked %}
-                    <li>{{ item }}{% if forloop.last %}.{% else %};{% endif %}</li>
-                {% endfor %}
-            </ul>
-            <div class="meta mt-0">{{ disclaimer }}</div>
-        </div>
+    <div id="gost-help">
+        <details>
+            <summary>Что проверяется</summary>
+            <p>Размеры листа и полей, шрифт, интервалы, отступы и нумерация страниц. Отдельно проверяются разделы работы, заголовки, подписи, ссылки на рисунки, таблицы и источники.</p>
+        </details>
+        <details>
+            <summary>Что можно исправить автоматически</summary>
+            <p>Поля, шрифт, интервалы, отступы, номера страниц, оформление заголовков и подписей. Пропущенные разделы, подписи и ссылки добавьте вручную.</p>
+            <p>Для одного документа вы получите копию .docx, для нескольких — архив ZIP с перечнем изменений.</p>
+        </details>
+        <details>
+            <summary>Что проверить вручную</summary>
+            <ul>{% for item in not_checked %}<li>{{ item|capfirst }}</li>{% endfor %}</ul>
+        </details>
+        <a class="gost-sample" href="{{ sample_url }}" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+            Образец оформления НИУ ВШЭ (.docx)
+        </a>
     </div>
 </div>
-
-{% include "guide/_styles.html" %}
-<style>
-    .gost-report-heading {
-        min-width: 0;
-    }
-
-    .gost-report-file {
-        font-size: 1.1rem;
-        font-weight: 600;
-        overflow-wrap: anywhere;
-    }
-
-    .gost-verdict {
-        font-weight: 500;
-    }
-
-    .gost-verdict-fail {
-        color: #d32f2f;
-    }
-
-    .gost-verdict-warn {
-        color: #b26a00;
-    }
-
-    .gost-verdict-ok {
-        color: #2e7d32;
-    }
-
-    .gost-summary {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.4rem;
-    }
-
-    .gost-group {
-        margin-top: 1.5rem;
-    }
-
-    .gost-group-title {
-        font-size: 1rem;
-        font-weight: 600;
-    }
-
-    .gost-finding {
-        border: 1px solid var(--border-soft);
-        border-left: 4px solid var(--dot-muted);
-        border-radius: 0.5rem;
-        margin-top: 0.6rem;
-        padding: 0.65rem 0.9rem;
-    }
-
-    .gost-finding-fail {
-        border-left-color: #d32f2f;
-    }
-
-    .gost-finding-warn {
-        border-left-color: #f9a825;
-    }
-
-    .gost-finding-ok {
-        border-left-color: #43a047;
-    }
-
-    .gost-finding-head {
-        align-items: baseline;
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.2rem 0.6rem;
-    }
-
-    .gost-status {
-        color: var(--text-muted);
-        font-size: 0.75rem;
-        font-weight: 700;
-        letter-spacing: 0.03em;
-        text-transform: uppercase;
-    }
-
-    .gost-finding-fail .gost-status {
-        color: #d32f2f;
-    }
-
-    .gost-finding-warn .gost-status {
-        color: #b26a00;
-    }
-
-    .gost-finding-ok .gost-status {
-        color: #2e7d32;
-    }
-
-    .gost-finding-title {
-        font-weight: 600;
-    }
-
-    .gost-finding-message {
-        font-size: 0.93rem;
-        margin-top: 0.2rem;
-    }
-
-    .gost-examples {
-        color: var(--text-muted);
-        font-size: 0.86rem;
-        margin: 0.35rem 0 0;
-        overflow-wrap: anywhere;
-        padding-left: 1.1rem;
-    }
-
-    .gost-autofix {
-        color: var(--text-muted);
-        font-size: 0.86rem;
-        margin-top: 0.35rem;
-    }
-
-    .gost-side-list {
-        color: var(--text-muted);
-        font-size: 0.9rem;
-        padding-left: 1.1rem;
-    }
-
-    [data-bs-theme="dark"] .gost-verdict-fail,
-    [data-bs-theme="dark"] .gost-finding-fail .gost-status {
-        color: #ef9a9a;
-    }
-
-    [data-bs-theme="dark"] .gost-verdict-warn,
-    [data-bs-theme="dark"] .gost-finding-warn .gost-status {
-        color: #ffcc80;
-    }
-
-    [data-bs-theme="dark"] .gost-verdict-ok,
-    [data-bs-theme="dark"] .gost-finding-ok .gost-status {
-        color: #a5d6a7;
-    }
-</style>
-
-<script>
-(function () {
-    const form = document.getElementById("gost-check-form");
-    const status = document.getElementById("gost-check-status");
-    const swapped = ["gost-check-errors", "gost-check-results"];
-
-    function download(filename, blob) {
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        URL.revokeObjectURL(url);
-    }
-
-    function attachmentName(response) {
-        const disposition = response.headers.get("Content-Disposition") || "";
-        if (!disposition.startsWith("attachment")) {
-            return null;
-        }
-        const encoded = disposition.match(/filename\*=utf-8''([^;]+)/i);
-        const plain = disposition.match(/filename="([^"]+)"/i);
-        return encoded ? decodeURIComponent(encoded[1]) : (plain ? plain[1] : "ГОСТ-исправление");
-    }
-
-    // Форма отправляется без перезагрузки страницы: выбранные файлы остаются в поле,
-    // и после проверки их можно сразу исправить, не выбирая заново
-    form.addEventListener("submit", async function (event) {
-        event.preventDefault();
-        const button = event.submitter;
-        const data = new FormData(form);
-        if (button && button.name) {
-            data.append(button.name, button.value);
-        }
-
-        const buttons = document.querySelectorAll('button[type="submit"]');
-        const label = button ? button.textContent : "";
-        buttons.forEach(function (item) { item.disabled = true; });
-        if (button) {
-            button.textContent = button.dataset.busyText || label;
-        }
-
-        try {
-            const response = await fetch(window.location.href, { method: "POST", body: data });
-            const filename = attachmentName(response);
-            if (filename) {
-                download(filename, await response.blob());
-                document.getElementById(swapped[0]).replaceChildren();
-                status.textContent = "Готово: исправлений — " + (response.headers.get("X-Gost-Fixes") || "0")
-                    + ". Файл скачан. Проверьте его ещё раз: в отчёте останется то, что нужно поправить вручную.";
-            } else {
-                const page = new DOMParser().parseFromString(await response.text(), "text/html");
-                if (!page.getElementById(swapped[1])) {
-                    // Пришла не страница проверки (например, закончилась сессия)
-                    window.location.reload();
-                    return;
-                }
-                swapped.forEach(function (id) {
-                    document.getElementById(id).replaceWith(page.getElementById(id));
-                });
-                const target = document.getElementById(swapped[1]).children.length ? swapped[1] : swapped[0];
-                document.getElementById(target).scrollIntoView({ behavior: "smooth", block: "nearest" });
-            }
-        } catch (error) {
-            status.textContent = "Не удалось отправить файлы. Проверьте соединение и попробуйте ещё раз.";
-        } finally {
-            document.querySelectorAll('button[type="submit"]').forEach(function (item) { item.disabled = false; });
-            if (button) {
-                button.textContent = label;
-            }
-        }
-    });
-
-    // Отчёт собирается в браузере: на сервере результат проверки не хранится
-    document.addEventListener("click", function (event) {
-        const button = event.target.closest("[data-download-report]");
-        const dataElement = document.getElementById("gost-report-texts");
-        if (!button || !dataElement) {
-            return;
-        }
-        const reports = JSON.parse(dataElement.textContent);
-        const target = button.dataset.downloadReport;
-        let name = "ГОСТ-проверка.txt";
-        let text;
-        if (target === "all") {
-            text = reports.map(function (report) { return report.text; }).join("\n" + "=".repeat(60) + "\n\n");
-        } else {
-            const report = reports[Number(target)];
-            name = "ГОСТ-проверка — " + report.filename.replace(/\.docx$/i, "") + ".txt";
-            text = report.text;
-        }
-        download(name, new Blob(["\ufeff" + text], { type: "text/plain;charset=utf-8" }));
-    });
-})();
-</script>
 {% endblock %}

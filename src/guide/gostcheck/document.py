@@ -312,6 +312,10 @@ class Section:
     headers: dict = field(default_factory=dict)
     footer_alignment: str = None
 
+    @property
+    def landscape(self):
+        return bool(self.width and self.height and self.width > self.height)
+
 
 def _has_page_field(element):
     for node in element.iter():
@@ -557,10 +561,12 @@ class DocumentModel:
         # Оглавление, набранное вручную: строки сразу после заголовка «Содержание»
         if TOC in first_index:
             for block in self.blocks[first_index[TOC] + 1:]:
-                if block.is_table or block.index in self.structural_indexes:
+                if block.is_table or block.has_image or block.index in self.structural_indexes:
                     break
-                if block.text and block.index not in self.toc_indexes and len(block.text) > 150:
-                    break
+                if block.text and block.index not in self.toc_indexes:
+                    # При отсутствии введения основная часть может начаться сразу после оглавления.
+                    if len(block.text) > 150 or (NUMBER_PREFIX.match(block.text) and self.starts_new_page(block)):
+                        break
                 self.toc_indexes.add(block.index)
 
         self._find_captions(paragraphs)

@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 # Суммарный размер распакованного .docx: защита от zip-бомбы
 MAX_UNPACKED_SIZE = 100 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 4096
 
 NOT_DOCX = "Файл не удалось прочитать как документ Word (.docx). Сохраните работу в формате .docx и загрузите снова."
 TOO_LARGE = "Документ слишком большой для проверки."
@@ -37,7 +38,10 @@ def _open(file, filename):
     """Документ python-docx или текст ошибки, если файл не читается."""
     try:
         with zipfile.ZipFile(file) as archive:
-            if "word/document.xml" not in archive.namelist():
+            if len(archive.infolist()) > MAX_ARCHIVE_ENTRIES:
+                return None, TOO_LARGE
+            names = archive.namelist()
+            if "word/document.xml" not in names or len(set(names)) != len(names):
                 return None, NOT_DOCX
             if sum(item.file_size for item in archive.infolist()) > MAX_UNPACKED_SIZE:
                 return None, TOO_LARGE

@@ -57,7 +57,7 @@
 
                 {% if is_own_profile %}
                     <a href="/works/create/" class="btn btn-outline-primary">Добавить работу</a>
-                    {% if user.is_superuser or user.is_staff or user.profile.role == "admin" %}
+                    {% if user.is_superuser and user.profile.is_primary_admin %}
                         <a href="/accounts/data-transfer/" class="btn btn-outline-secondary">Экспорт и импорт</a>
                     {% endif %}
 
@@ -76,6 +76,15 @@
                           novalidate>
                         {% csrf_token %}
                         <div class="row g-3">
+                            {% if password_form.current_password %}
+                                <div class="col-12">
+                                    {{ password_form.current_password.label_tag }}
+                                    {{ password_form.current_password }}
+                                    {{ password_form.current_password.errors }}
+                                </div>
+                            {% else %}
+                                <p>Вход подтверждён кодом из письма. Можно задать новый пароль.</p>
+                            {% endif %}
                             <div class="col-md-6">
                                 <label class="form-label" for="{{ password_form.password.id_for_label }}">
                                     {{ password_form.password.label }}

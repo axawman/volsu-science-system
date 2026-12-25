@@ -68,46 +68,60 @@ def plural(count, one, few, many):
 A4 = (210, 297)
 MARGINS = {"left": 30, "right": 15, "top": 20, "bottom": 20}
 MARGIN_NAMES = {"left": "левое", "right": "правое", "top": "верхнее", "bottom": "нижнее"}
+PAGE_TOLERANCE_MM = 1
+
+
+def outside_page_tolerance(twips, target_mm):
+    """Границы допуска включены. В DOCX обе они записываются с точностью до целого твипа."""
+    lower = round((target_mm - PAGE_TOLERANCE_MM) * TWIPS_PER_MM)
+    upper = round((target_mm + PAGE_TOLERANCE_MM) * TWIPS_PER_MM)
+    return not lower <= twips <= upper
+
+
+def is_a4(size):
+    return all(not outside_page_tolerance(value, target) for value, target in zip(sorted(size), A4))
 
 
 @rule("page_size", PAGE, "Формат листа А4", "п. 6.1.1")
 def page_size(model):
     sizes = {
-        tuple(sorted((round(section.width / TWIPS_PER_MM), round(section.height / TWIPS_PER_MM))))
+        tuple(sorted((section.width, section.height)))
         for section in model.sections if section.width and section.height
     }
-    if not sizes:
-        return SKIP, "Размер листа в документе не указан."
-
-    wrong = [size for size in sizes if abs(size[0] - A4[0]) > 1 or abs(size[1] - A4[1]) > 1]
+    wrong = sorted(size for size in sizes if not is_a4(size))
     if wrong:
-        found = ", ".join(f"{width}×{height} мм" for width, height in wrong)
+        found = ", ".join(
+            f"{number(width / TWIPS_PER_MM)}×{number(height / TWIPS_PER_MM)} мм"
+            for width, height in wrong
+        )
         return FAIL, f"Лист должен быть формата А4 (210×297 мм), в документе: {found}."
-    return OK, "Формат листа — А4."
+    if not sizes or any(not s.width or not s.height for s in model.sections):
+        return SKIP, "Не для всех разделов указан размер листа."
+    return OK, f"Формат листа — А4 (допуск программы ±{PAGE_TOLERANCE_MM} мм)."
 
 
 @rule("margins", PAGE, "Поля страницы", "п. 6.1.1")
 def margins(model):
     problems = Counter()
-    checked = False
+    portrait = [section for section in model.sections if not section.landscape]
+    if not portrait:
+        return SKIP, "Нет книжных страниц. Поля альбомных страниц не проверяются."
 
-    for section in model.sections:
-        if not section.margins:
-            continue
-        checked = True
-        # В альбомной секции стороны листа меняются местами — такие страницы не проверяем
-        if section.width and section.height and section.width > section.height:
-            continue
+    incomplete = False
+    for section in portrait:
         for side, required in MARGINS.items():
             value = section.margins.get(side)
-            if value is not None and abs(value / TWIPS_PER_MM - required) > 1:
-                problems[f"{MARGIN_NAMES[side]} — {number(value / TWIPS_PER_MM)} мм вместо {required} мм"] += 1
+            if value is None:
+                incomplete = True
+                continue
+            if outside_page_tolerance(value, required):
+                problems[f"{MARGIN_NAMES[side]} поле — {number(value / TWIPS_PER_MM)} мм вместо {required} мм"] += 1
 
-    if not checked:
-        return SKIP, "Поля страницы в документе не указаны."
     if problems:
         return FAIL, "Поля должны быть: левое — 30 мм, правое — 15 мм, верхнее и нижнее — 20 мм.", list(problems)
-    return OK, "Поля: левое — 30 мм, правое — 15 мм, верхнее и нижнее — 20 мм."
+    if incomplete:
+        return SKIP, "Не удалось определить все поля книжных страниц."
+    return OK, f"Поля книжных страниц в пределах допуска программы ±{PAGE_TOLERANCE_MM} мм."
 
 
 def _text_runs(model):

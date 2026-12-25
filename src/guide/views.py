@@ -3,14 +3,17 @@ import os
 import zipfile
 
 from django.contrib.auth.decorators import login_required
+from django.views.decorators.cache import never_cache
 from django.db.models import Prefetch, Q
 from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils.http import content_disposition_header
 
+from works.forms import MAX_UPLOAD_BYTES
+
 from .forms import MAX_FILE_SIZE, MAX_FILES, GostCheckForm
 from .gostcheck import check_docx, fix_docx
-from .gostcheck.report import DISCLAIMER, NOT_CHECKED, report_to_text
+from .gostcheck.report import NOT_CHECKED, report_to_text
 from .models import GuideFile, GuideSection
 
 # Образец оформления: методические рекомендации НИУ ВШЭ с шаблонами всех частей отчёта по ГОСТ 7.32-2017
@@ -51,6 +54,7 @@ def guide_section(request, slug):
     })
 
 
+@never_cache
 def guide_file_download(request, file_id):
     files = GuideFile.objects.all()
     if not request.user.is_staff:
@@ -106,6 +110,7 @@ def _fixed_files_response(results):
 
 
 @login_required
+@never_cache
 def gost_check(request):
     """Проверка и автоисправление работ по ГОСТ 7.32-2017. Файлы разбираются на лету и нигде не сохраняются."""
     reports = []
@@ -134,8 +139,8 @@ def gost_check(request):
             for report in reports
         ],
         "not_checked": NOT_CHECKED,
-        "disclaimer": DISCLAIMER,
         "max_files": MAX_FILES,
         "max_file_size_mb": MAX_FILE_SIZE // (1024 * 1024),
+        "max_total_mb": MAX_UPLOAD_BYTES // (1024 * 1024),
         "sample_url": SAMPLE_URL,
     })

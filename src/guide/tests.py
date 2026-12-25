@@ -1,8 +1,10 @@
+import hashlib
 import io
 import os
 import shutil
 import tempfile
 import zipfile
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -14,6 +16,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Mm, Pt
+from PIL import Image
 
 from works.models import Work, WorkVersionFile
 
@@ -86,6 +89,12 @@ class GuideViewsTests(TestCase):
 
         self.assertIsNone(response.context["previous_section"])
         self.assertEqual(response.context["next_section"].slug, "tables")
+
+    def test_direct_media_url_never_serves_guide_files(self):
+        attachment = self.create_file(is_published=False)
+        for debug in (False, True):
+            with self.settings(DEBUG=debug):
+                self.assertEqual(self.client.get(attachment.file.url).status_code, 404)
 
     def test_published_file_downloads(self):
         guide_file = self.create_file()
@@ -204,12 +213,17 @@ def build_docx(
     text(f"Схема показана {figure_reference}, результаты приведены в таблице 1. Подход описан в работах {citation}.")
 
     picture = centered("")
-    picture.add_run()._r.append(OxmlElement("w:drawing"))
+    image = io.BytesIO()
+    Image.new("RGB", (20, 10), "navy").save(image, format="PNG")
+    picture.add_run().add_picture(image, width=Cm(2))
     centered(figure_caption)
 
     if table_caption_above:
         table_title()
-    document.add_table(rows=2, cols=2)
+    table = document.add_table(rows=2, cols=2)
+    for row, values in zip(table.rows, [("Номер", "Значение"), ("1", "12,3")]):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
     if not table_caption_above:
         table_title()
 
@@ -292,6 +306,14 @@ class GostCheckRulesTests(SimpleTestCase):
         failed = [rule_id for rule_id, finding in findings.items() if finding.status == "fail"]
         self.assertEqual(failed, ["margins"])
 
+    def test_missing_introduction_does_not_hide_main_section(self):
+        findings = self.check(with_intro=False)
+
+        failed = [rule_id for rule_id, finding in findings.items() if finding.status == "fail"]
+        self.assertEqual(failed, ["required_parts"])
+        for rule_id in ("section_numbering", "figure_captions", "table_captions", "citations"):
+            self.assertEqual(findings[rule_id].status, "ok")
+
     def test_remarks_that_are_not_violations(self):
         cases = [
             ("citations", {"citation": "разных авторов"}),
@@ -332,7 +354,7 @@ class GostCheckRulesTests(SimpleTestCase):
 
         self.assertIn("Файл: work.docx", text)
         self.assertIn("[Нарушение] Поля страницы", text)
-        self.assertIn("правое — 10 мм вместо 15 мм", text)
+        self.assertIn("правое поле — 10 мм вместо 15 мм", text)
 
 
 class GostFixTests(SimpleTestCase):
@@ -430,6 +452,103 @@ class GostFixTests(SimpleTestCase):
         self.assertEqual(result.content, b"")
 
 
+class PageToleranceTests(SimpleTestCase):
+    """Шесть параметров по пять значений, включая обе границы допуска программы."""
+
+    def test_check_and_fix_agree_at_page_boundaries(self):
+        parameters = [
+            ("page_width", 210, "page_size"), ("page_height", 297, "page_size"),
+            ("left_margin", 30, "margins"), ("right_margin", 15, "margins"),
+            ("top_margin", 20, "margins"), ("bottom_margin", 20, "margins"),
+        ]
+        sample = build_docx()
+        for field, target, rule in parameters:
+            for delta in (-1.2, -1, 0, 1, 1.2):
+                with self.subTest(field=field, delta=delta):
+                    doc = Document(sample)
+                    setattr(doc.sections[0], field, Mm(target + delta))
+                    original = io.BytesIO()
+                    doc.save(original)
+                    report = check_docx(original, "sample.docx")
+                    self.assertFalse(report.error)
+                    errors = [f.rule_id for f in report.findings if f.status == "fail"]
+                    outside = abs(delta) > 1
+                    self.assertEqual(errors, [rule] if outside else [])
+                    self.assertEqual(next(f.status for f in report.findings if f.rule_id == rule),
+                                     "fail" if outside else "ok")
+
+                    fixed = fix_docx(original, "sample.docx")
+                    self.assertFalse(fixed.error)
+                    self.assertEqual(bool(fixed.applied), outside)
+                    copy = io.BytesIO(fixed.content)
+                    expected = target if outside else target + delta
+                    self.assertEqual(getattr(Document(copy).sections[0], field).twips, Mm(expected).twips)
+                    checked = check_docx(copy, "copy.docx")
+                    self.assertFalse(checked.error)
+                    self.assertEqual(checked.fail_count, 0)
+                    repeated = fix_docx(copy, "copy.docx")
+                    self.assertFalse(repeated.error)
+                    self.assertEqual(repeated.applied, [])
+
+    def test_landscape_margins_are_skipped_and_preserved(self):
+        doc = Document(build_docx(right_margin=25))
+        section = doc.sections[0]
+        section.page_width, section.page_height = Mm(297), Mm(210)
+        source = io.BytesIO()
+        doc.save(source)
+        report = check_docx(source, "landscape.docx")
+        status = {f.rule_id: f.status for f in report.findings}
+        self.assertEqual(status["page_size"], "ok")
+        self.assertEqual(status["margins"], "skip")
+        self.assertIn("неполная", report.verdict)
+        fixed = fix_docx(source, "landscape.docx")
+        self.assertFalse(fixed.error)
+        self.assertEqual(Document(io.BytesIO(fixed.content)).sections[0].right_margin.twips, Mm(25).twips)
+
+    def test_incomplete_margins_are_not_reported_as_compliant(self):
+        doc = Document(build_docx())
+        doc.sections[0].right_margin = None
+        source = io.BytesIO()
+        doc.save(source)
+        report = check_docx(source, "incomplete.docx")
+        self.assertEqual(next(f.status for f in report.findings if f.rule_id == "margins"), "skip")
+
+    def test_sample_documents_keep_table_data_and_images(self):
+        def contents(file):
+            doc = Document(file)
+            rows = [[cell.text for cell in row.cells] for table in doc.tables for row in table.rows]
+            with zipfile.ZipFile(file) as package:
+                images = sorted(hashlib.sha256(package.read(name)).digest()
+                                for name in package.namelist() if name.startswith("word/media/"))
+            return rows, images, len(doc.inline_shapes)
+
+        cases = [
+            ({}, set()), ({"right_margin": 20}, {"margins"}), ({"font_size": 10}, {"font_size"}),
+            ({"line_spacing": 1.0}, {"line_spacing"}), ({"with_intro": False}, {"required_parts"}),
+            ({"section_title": "1. Обзор предметной области", "figure_caption": "Рис. 1 — Схема установки"},
+             {"section_numbering", "figure_captions"}),
+        ]
+        for options, errors in cases:
+            with self.subTest(options=options):
+                source = build_docx(**options)
+                expected = contents(source)
+                self.assertTrue(expected[0] and expected[1] and expected[2])
+                report = check_docx(source, "sample.docx")
+                self.assertFalse(report.error)
+                self.assertEqual({f.rule_id for f in report.findings if f.status == "fail"}, errors)
+                fixed = fix_docx(source, "sample.docx")
+                self.assertFalse(fixed.error)
+                copy = io.BytesIO(fixed.content)
+                self.assertEqual(contents(copy), expected)
+                checked = check_docx(copy, "copy.docx")
+                self.assertFalse(checked.error)
+                self.assertEqual({f.rule_id for f in checked.findings if f.status == "fail"},
+                                 errors & {"required_parts"})
+                repeated = fix_docx(copy, "copy.docx")
+                self.assertFalse(repeated.error)
+                self.assertEqual(repeated.applied, [])
+
+
 class GostCheckViewTests(TestCase):
     @classmethod
     def setUpClass(cls):
@@ -463,6 +582,9 @@ class GostCheckViewTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'accept=".docx"')
+        self.assertContains(response, 'data-limit="5"')
+        self.assertContains(response, 'data-max-total="24"')
+        self.assertContains(response, "Выбрать файлы")
         self.assertEqual(response.context["reports"], [])
 
     def test_each_uploaded_file_gets_its_own_report(self):
@@ -475,9 +597,14 @@ class GostCheckViewTests(TestCase):
         reports = response.context["reports"]
         self.assertEqual([report.filename for report in reports], ["good.docx", "bad.docx"])
         self.assertEqual(reports[0].fail_count, 0)
+        self.assertEqual(reports[0].info_count, 1)
+        self.assertContains(response, "Справка: 1")
+        self.assertIn("справка: 1", report_to_text(reports[0]))
         self.assertEqual(reports[1].fail_count, 1)
-        self.assertContains(response, "правое — 10 мм вместо 15 мм")
+        self.assertContains(response, "Правое поле — 10 мм вместо 15 мм")
         self.assertContains(response, "Скачать все отчёты")
+        self.assertContains(response, "Исправить и скачать ZIP")
+        self.assertContains(response, 'data-fix>', count=1)
         self.assertEqual(len(response.context["report_texts"]), 2)
         self.assertIn("Поля страницы", response.context["report_texts"][1]["text"])
 
@@ -510,6 +637,20 @@ class GostCheckViewTests(TestCase):
 
         self.assertEqual(response.context["reports"], [])
         self.assertContains(response, "не больше 5 файлов")
+
+    @patch("works.forms.MAX_UPLOAD_BYTES", 10)
+    def test_size_limit_applies_to_whole_batch(self):
+        self.client.force_login(self.user)
+        files = [SimpleUploadedFile(f"{i}.docx", b"sample") for i in range(2)]
+        response = self.client.post(self.url, {"files": files})
+        self.assertContains(response, "Суммарный размер файлов")
+        self.assertEqual(response.context["reports"], [])
+
+    @patch("guide.gostcheck.MAX_ARCHIVE_ENTRIES", 1)
+    def test_archive_limit_applies_to_check_and_fix(self):
+        for action in (check_docx, fix_docx):
+            result = action(self.upload(), "sample.docx")
+            self.assertIn("слишком большой", result.error)
 
     def test_checked_work_is_not_stored_anywhere(self):
         self.client.force_login(self.user)
@@ -575,7 +716,16 @@ class GostCheckViewTests(TestCase):
     def test_report_page_offers_autofix(self):
         self.client.force_login(self.user)
 
-        response = self.client.post(self.url, {"files": [self.upload(right_margin=10)]})
+        response = self.client.post(self.url, {"files": [self.upload(right_margin=10, with_intro=False)]})
 
-        self.assertContains(response, "Исправить автоматически и скачать")
-        self.assertContains(response, "Автоисправление: выставит поля")
+        self.assertContains(response, "Исправить и скачать")
+        self.assertContains(response, "Правое поле — 10 мм вместо 15 мм")
+        self.assertContains(response, "Можно исправить автоматически")
+        self.assertContains(response, "Проверьте вручную")
+        report = response.context["reports"][0]
+        self.assertEqual([item.rule_id for item in report.issues], ["margins", "required_parts"])
+        other = [item for group in report.other_groups for item in group["findings"]]
+        self.assertTrue(all(item.status in ("ok", "info") for item in other))
+        self.assertCountEqual([*report.issues, *other], report.findings)
+        html = response.content.decode()
+        self.assertLess(html.index("Обязательные структурные элементы"), html.index("Остальные результаты"))
